@@ -202,22 +202,45 @@ class DonationVoiceParser:
         )
 
     def _call_model(self, transcript, now):
-        model = getattr(settings, "GEMINI_TEXT_MODEL", "gemini-2.0-flash")
-        # Model responses can take longer under load; keep this configurable while
-        # allowing the default reverse-proxy request window to complete.
-        timeout = getattr(settings, "VOICE_PARSE_TIMEOUT_SECONDS", 30)
+        model = settings.GEMINI_TEXT_MODEL.removeprefix("models/")
+        generation_config = {"responseMimeType": "application/json", "temperature": 0}
+        # Extraction does not need the Flash models' default reasoning depth.
+        # Use the supported control for each generation; older models reject it.
+        if model.startswith((
+            "gemini-3-flash", "gemini-3.1-flash-lite",
+            "gemini-3.5-flash-lite", "gemini-3.6-flash",
+        )):
+            generation_config["thinkingConfig"] = {"thinkingLevel": "MINIMAL"}
+        elif model.startswith("gemini-2.5-flash"):
+            generation_config["thinkingConfig"] = {"thinkingBudget": 0}
+        # Bound connection setup separately and leave room below Gunicorn's
+        # 60-second worker timeout for normalization and the HTTP response.
+        timeout = (5, settings.VOICE_PARSE_TIMEOUT_SECONDS)
         try:
             response = requests.post(
-                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={settings.GEMINI_API_KEY}",
+                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                headers={"x-goog-api-key": settings.GEMINI_API_KEY},
                 json={
                     "contents": [{"parts": [{"text": self._build_prompt(transcript, now)}]}],
-                    "generationConfig": {"responseMimeType": "application/json", "temperature": 0},
+                    "generationConfig": generation_config,
                 },
                 timeout=timeout,
             )
             response.raise_for_status()
-            text = response.json()["candidates"][0]["content"]["parts"][0]["text"]
-            return json.loads(text)
+            parts = response.json()["candidates"][0]["content"]["parts"]
+            text = "".join(
+                part["text"] for part in parts
+                if isinstance(part, dict) and isinstance(part.get("text"), str) and not part.get("thought")
+            )
+            result = json.loads(text)
+            if not isinstance(result, dict):
+                raise ValueError("Expected a donation field object.")
+            return result
+        except requests.Timeout as error:
+            logger.warning("Voice donation parsing failed: %s", type(error).__name__)
+            raise VoiceProviderError(
+                "Reading your description took too long. Please try filling the form again."
+            ) from error
         except (requests.RequestException, KeyError, IndexError, TypeError, ValueError) as error:
             # Never log the transcript: it can contain addresses and phone numbers.
             logger.warning("Voice donation parsing failed: %s", type(error).__name__)

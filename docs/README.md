@@ -9,6 +9,7 @@ Start with [the project guide](project.md) for a plain-language description of t
 | [Backend](backend.md) | Django apps, request handling, permissions, and integrations |
 | [Database](database.md) | Main data models, relationships, migrations, and uploaded files |
 | [Development](development.md) | Local setup, environment settings, demo data, and commands |
+| [Demo script](demo-script.md) | Presenter narration, role walkthrough, sample inputs, and recovery steps |
 | [Deployment](deployment.md) | Production services, Render setup, and release checklist |
 
 ## Start here

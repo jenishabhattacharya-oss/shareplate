@@ -89,7 +89,7 @@ def dashboard(request):
         "donors/dashboard.html",
         {
             "dashboard": dashboard,
-            "recent_donations": donations[:5],
+            "recent_donations": donations[:4],
             "sidebar_items": sidebar("Dashboard"),
             "page_title": "Donor Dashboard",
         },

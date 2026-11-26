@@ -109,13 +109,73 @@ class DonationVoiceParserTests(SimpleTestCase):
             with self.assertRaises(VoiceParseError):
                 DonationVoiceParser().parse(transcript)
 
-    @override_settings(GEMINI_API_KEY="test-key")
+    @override_settings(GEMINI_API_KEY="test-key", GEMINI_TEXT_MODEL="gemini-3.6-flash", VOICE_PARSE_TIMEOUT_SECONDS=45)
     def test_successful_parse_sends_key_in_header(self):
         payload = json.dumps({"title": "Rice", "quantity": 5, "unit": "KG"})
         with patch("donations.voice_parser.requests.post", return_value=gemini_response(payload)) as post:
             result = DonationVoiceParser().parse("5 kg of rice")
         self.assertEqual(result["fields"], {"title": "Rice", "quantity": 5, "unit": "KG"})
-        self.assertIn("key=test-key", post.call_args.args[0])
+        self.assertEqual(post.call_args.args[0], "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent")
+        self.assertEqual(post.call_args.kwargs["headers"], {"x-goog-api-key": "test-key"})
+        self.assertEqual(post.call_args.kwargs["timeout"], (5, 45))
+        self.assertEqual(post.call_args.kwargs["json"]["generationConfig"]["thinkingConfig"], {"thinkingLevel": "MINIMAL"})
+
+    @override_settings(GEMINI_API_KEY="test-key", VOICE_PARSE_TIMEOUT_SECONDS=50)
+    def test_reasoning_controls_match_the_configured_model(self):
+        for model, expected in (
+            ("models/gemini-3.6-flash", {"thinkingLevel": "MINIMAL"}),
+            ("gemini-3-flash-preview", {"thinkingLevel": "MINIMAL"}),
+            ("gemini-3.8-flash", None),  # This model does not support MINIMAL.
+            ("gemini-2.5-flash", {"thinkingBudget": 0}),
+            ("gemini-2.5-flash-lite", {"thinkingBudget": 0}),
+            ("gemini-2.5-pro", None),
+            ("gemini-2.0-flash", None),
+        ):
+            with self.subTest(model=model), override_settings(GEMINI_TEXT_MODEL=model):
+                with patch("donations.voice_parser.requests.post", return_value=gemini_response('{"title": "Rice"}')) as post:
+                    DonationVoiceParser().parse("Rice")
+                self.assertEqual(post.call_args.kwargs["json"]["generationConfig"].get("thinkingConfig"), expected)
+                self.assertEqual(post.call_args.kwargs["timeout"], (5, 50))
+                self.assertNotIn("models/models/", post.call_args.args[0])
+
+    @override_settings(GEMINI_API_KEY="test-key")
+    def test_answer_can_follow_thoughts_and_span_multiple_parts(self):
+        response = gemini_response("")
+        response.json.return_value["candidates"][0]["content"]["parts"] = [
+            {"text": "Reasoning about the donation", "thought": True},
+            {"thoughtSignature": "signature"},
+            {"text": '{"title": "Rice",'},
+            {"text": '"quantity": 5, "unit": "KG"}'},
+        ]
+        with patch("donations.voice_parser.requests.post", return_value=response):
+            result = DonationVoiceParser().parse("5 kg of rice")
+        self.assertEqual(result["fields"], {"title": "Rice", "quantity": 5, "unit": "KG"})
+
+    @override_settings(GEMINI_API_KEY="test-key")
+    def test_timeout_returns_actionable_message_without_logging_private_data(self):
+        with patch("donations.voice_parser.requests.post", side_effect=requests.ReadTimeout("private request data test-key")):
+            with self.assertLogs("donations.voice_parser", level="WARNING") as logs:
+                with self.assertRaisesMessage(VoiceProviderError, "took too long"):
+                    DonationVoiceParser().parse("private donation address")
+        self.assertIn("ReadTimeout", logs.output[0])
+        self.assertNotIn("private", logs.output[0])
+        self.assertNotIn("test-key", logs.output[0])
+
+    @override_settings(GEMINI_API_KEY="test-key")
+    def test_unusable_provider_responses_raise_provider_error(self):
+        for payload in (
+            {"promptFeedback": {"blockReason": "SAFETY"}},
+            {"candidates": []},
+            {"candidates": [{"content": {"parts": []}}]},
+            {"candidates": [{"content": {"parts": [{"text": "null"}]}}]},
+            {"candidates": [{"content": {"parts": [{"text": "[]"}]}}]},
+        ):
+            with self.subTest(payload=payload):
+                response = gemini_response("")
+                response.json.return_value = payload
+                with patch("donations.voice_parser.requests.post", return_value=response):
+                    with self.assertRaises(VoiceProviderError):
+                        DonationVoiceParser().parse("Rice")
 
     @override_settings(GEMINI_API_KEY="test-key")
     def test_provider_failures_raise_provider_error(self):

@@ -23,7 +23,8 @@ Django reads local values from `.env`; production uses the hosting provider's en
 | --- | --- |
 | `DJANGO_DEBUG`, `DJANGO_SECRET_KEY`, `DJANGO_ALLOWED_HOSTS` | Django development mode and core security settings. |
 | `DATABASE_URL` | PostgreSQL URL used by production settings. |
-| `GEMINI_API_KEY` | Optional food photo screening. Without it, use the human review flow. |
+| `GEMINI_API_KEY` | Enables food photo screening and donation form filling from spoken or typed descriptions. Without it, fill the form manually and use human photo review. |
+| `GEMINI_TEXT_MODEL`, `VOICE_PARSE_TIMEOUT_SECONDS` | Form extraction model and read timeout (default 45 seconds, plus a 5-second connection timeout). Keep the timeout below Gunicorn's 60-second worker limit with room for connection setup. Supported Flash models use reduced reasoning to lower extraction latency. |
 | `FOODBRIDGE_PAYMENTS_ENABLED` | Optional payment and payout routes; defaults to `false`. |
 | `RAZORPAY_*`, `PAYMENT_ENCRYPTION_KEY` | Credentials and encryption key for the optional Razorpay integration. |
 | `DJANGO_EMAIL_*` | SMTP configuration for production email, such as password resets. |
